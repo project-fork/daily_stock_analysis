@@ -1412,7 +1412,7 @@ class NotificationService:
             logger.error(f"企业微信请求失败: {response.status_code}")
             return False
     
-    def send_to_feishu(self, content: str) -> bool:
+    def send_to_feishu(self, content: str, title: Optional[str] = None) -> bool:
         """
         推送消息到飞书机器人
         
@@ -1431,6 +1431,7 @@ class NotificationService:
         
         Args:
             content: 消息内容（Markdown 会转为纯文本）
+            title: 消息标题（可选，用于卡片头部）
             
         Returns:
             是否发送成功
@@ -1448,15 +1449,15 @@ class NotificationService:
         content_bytes = len(formatted_content.encode('utf-8'))
         if content_bytes > max_bytes:
             logger.info(f"飞书消息内容超长({content_bytes}字节/{len(content)}字符)，将分批发送")
-            return self._send_feishu_chunked(formatted_content, max_bytes)
+            return self._send_feishu_chunked(formatted_content, max_bytes, title=title)
         
         try:
-            return self._send_feishu_message(formatted_content)
+            return self._send_feishu_message(formatted_content, title=title)
         except Exception as e:
             logger.error(f"发送飞书消息失败: {e}")
             return False
     
-    def _send_feishu_chunked(self, content: str, max_bytes: int) -> bool:
+    def _send_feishu_chunked(self, content: str, max_bytes: int, title: Optional[str] = None) -> bool:
         """
         分批发送长消息到飞书
         
@@ -1487,7 +1488,7 @@ class NotificationService:
             separator = "\n"
         else:
             # 无法智能分割，按行强制分割
-            return self._send_feishu_force_chunked(content, max_bytes)
+            return self._send_feishu_force_chunked(content, max_bytes, title=title)
         
         chunks = []
         current_chunk = []
@@ -1541,7 +1542,7 @@ class NotificationService:
                 chunk_with_marker = chunk
             
             try:
-                if self._send_feishu_message(chunk_with_marker):
+                if self._send_feishu_message(chunk_with_marker, title=title):
                     success_count += 1
                     logger.info(f"飞书第 {i+1}/{total_chunks} 批发送成功")
                 else:
@@ -1555,7 +1556,7 @@ class NotificationService:
         
         return success_count == total_chunks
     
-    def _send_feishu_force_chunked(self, content: str, max_bytes: int) -> bool:
+    def _send_feishu_force_chunked(self, content: str, max_bytes: int, title: Optional[str] = None) -> bool:
         """
         强制按字节分割发送（无法智能分割时的 fallback）
         
@@ -1592,7 +1593,7 @@ class NotificationService:
             page_marker = f"\n\n📄 ({i+1}/{total_chunks})" if total_chunks > 1 else ""
             
             try:
-                if self._send_feishu_message(chunk + page_marker):
+                if self._send_feishu_message(chunk + page_marker, title=title):
                     success_count += 1
             except Exception as e:
                 logger.error(f"飞书第 {i+1}/{total_chunks} 批发送异常: {e}")
@@ -1602,8 +1603,9 @@ class NotificationService:
         
         return success_count == total_chunks
     
-    def _send_feishu_message(self, content: str) -> bool:
+    def _send_feishu_message(self, content: str, title: Optional[str] = None) -> bool:
         """发送单条飞书消息（优先使用 Markdown 卡片）"""
+        card_title = title or "A股智能分析报告"
         def _post_payload(payload: Dict[str, Any]) -> bool:
             logger.debug(f"飞书请求 URL: {self._feishu_url}")
             logger.debug(f"飞书请求 payload 长度: {len(content)} 字符")
@@ -1642,7 +1644,7 @@ class NotificationService:
                 "header": {
                     "title": {
                         "tag": "plain_text",
-                        "content": "A股智能分析报告"
+                        "content": card_title
                     }
                 },
                 "elements": [
@@ -2240,7 +2242,7 @@ class NotificationService:
         
         return success_count == total_chunks
     
-    def send_to_custom(self, content: str) -> bool:
+    def send_to_custom(self, content: str, title: Optional[str] = None) -> bool:
         """
         推送消息到自定义 Webhook
         
@@ -2256,6 +2258,7 @@ class NotificationService:
         
         Args:
             content: 消息内容（Markdown 格式）
+            title: 消息标题（可选，按渠道透传）
             
         Returns:
             是否至少有一个 Webhook 发送成功
@@ -2275,7 +2278,7 @@ class NotificationService:
                 
                 # 钉钉机器人对 body 有字节上限（约 20000 bytes），超长需要分批发送
                 if self._is_dingtalk_webhook(url):
-                    if self._send_dingtalk_chunked(url, content, max_bytes=20000):
+                    if self._send_dingtalk_chunked(url, content, max_bytes=20000, title=title):
                         logger.info(f"自定义 Webhook {i+1}（钉钉）推送成功")
                         success_count += 1
                     else:
@@ -2283,7 +2286,7 @@ class NotificationService:
                     continue
 
                 # 其他 Webhook：单次发送
-                payload = self._build_custom_webhook_payload(url, content)
+                payload = self._build_custom_webhook_payload(url, content, title=title)
                 if self._post_custom_webhook(url, payload, timeout=30):
                     logger.info(f"自定义 Webhook {i+1} 推送成功")
                     success_count += 1
@@ -2382,8 +2385,15 @@ class NotificationService:
         # 移除空块
         return [c for c in (c.strip() for c in chunks) if c]
 
-    def _send_dingtalk_chunked(self, url: str, content: str, max_bytes: int = 20000) -> bool:
+    def _send_dingtalk_chunked(
+        self,
+        url: str,
+        content: str,
+        max_bytes: int = 20000,
+        title: Optional[str] = None
+    ) -> bool:
         import time as _time
+        dingtalk_title = title or "股票分析报告"
 
         # 为 payload 开销预留空间，避免 body 超限
         budget = max(1000, max_bytes - 1500)
@@ -2399,7 +2409,7 @@ class NotificationService:
             payload = {
                 "msgtype": "markdown",
                 "markdown": {
-                    "title": "股票分析报告",
+                    "title": dingtalk_title,
                     "text": chunk + marker,
                 },
             }
@@ -2420,20 +2430,21 @@ class NotificationService:
 
         return ok == total
     
-    def _build_custom_webhook_payload(self, url: str, content: str) -> dict:
+    def _build_custom_webhook_payload(self, url: str, content: str, title: Optional[str] = None) -> dict:
         """
         根据 URL 构建对应的 Webhook payload
         
         自动识别常见服务并使用对应格式
         """
         url_lower = url.lower()
+        report_title = title or "股票分析报告"
         
         # 钉钉机器人
         if 'dingtalk' in url_lower or 'oapi.dingtalk.com' in url_lower:
             return {
                 "msgtype": "markdown",
                 "markdown": {
-                    "title": "股票分析报告",
+                    "title": report_title,
                     "text": content
                 }
             }
@@ -2456,7 +2467,7 @@ class NotificationService:
         # Bark (iOS 推送)
         if 'api.day.app' in url_lower:
             return {
-                "title": "股票分析报告",
+                "title": report_title,
                 "body": content[:4000],  # Bark 限制
                 "group": "stock"
             }
@@ -2835,7 +2846,7 @@ class NotificationService:
             logger.error(f"AstrBot 发送异常: {e}")
             return False
     
-    def send(self, content: str) -> bool:
+    def send(self, content: str, title: Optional[str] = None) -> bool:
         """
         统一发送接口 - 向所有已配置的渠道发送
         
@@ -2843,6 +2854,7 @@ class NotificationService:
         
         Args:
             content: 消息内容（Markdown 格式）
+            title: 消息标题（可选，按支持渠道透传）
             
         Returns:
             是否至少有一个渠道发送成功
@@ -2868,17 +2880,17 @@ class NotificationService:
                 if channel == NotificationChannel.WECHAT:
                     result = self.send_to_wechat(content)
                 elif channel == NotificationChannel.FEISHU:
-                    result = self.send_to_feishu(content)
+                    result = self.send_to_feishu(content, title=title)
                 elif channel == NotificationChannel.TELEGRAM:
                     result = self.send_to_telegram(content)
                 elif channel == NotificationChannel.EMAIL:
-                    result = self.send_to_email(content)
+                    result = self.send_to_email(content, subject=title)
                 elif channel == NotificationChannel.PUSHOVER:
-                    result = self.send_to_pushover(content)
+                    result = self.send_to_pushover(content, title=title)
                 elif channel == NotificationChannel.PUSHPLUS:
-                    result = self.send_to_pushplus(content)
+                    result = self.send_to_pushplus(content, title=title)
                 elif channel == NotificationChannel.CUSTOM:
-                    result = self.send_to_custom(content)
+                    result = self.send_to_custom(content, title=title)
                 elif channel == NotificationChannel.DISCORD:
                     result = self.send_to_discord(content)
                 elif channel == NotificationChannel.ASTRBOT:
@@ -2899,7 +2911,7 @@ class NotificationService:
         logger.info(f"通知发送完成：成功 {success_count} 个，失败 {fail_count} 个")
         return success_count > 0 or context_success
     
-    def _send_chunked_messages(self, content: str, max_length: int) -> bool:
+    def _send_chunked_messages(self, content: str, max_length: int, title: Optional[str] = None) -> bool:
         """
         分段发送长消息
         
@@ -2922,7 +2934,7 @@ class NotificationService:
                 if current_chunk:
                     chunk_content = "\n---\n".join(current_chunk)
                     logger.info(f"发送消息块 {chunk_index}...")
-                    if not self.send(chunk_content):
+                    if not self.send(chunk_content, title=title):
                         all_success = False
                     chunk_index += 1
                 
@@ -2937,7 +2949,7 @@ class NotificationService:
         if current_chunk:
             chunk_content = "\n---\n".join(current_chunk)
             logger.info(f"发送消息块 {chunk_index}（最后）...")
-            if not self.send(chunk_content):
+            if not self.send(chunk_content, title=title):
                 all_success = False
         
         return all_success
