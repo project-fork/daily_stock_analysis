@@ -299,6 +299,10 @@ class DataFetcherManager:
             fetchers: 数据源列表（可选，默认按优先级自动创建）
         """
         self._fetchers: List[BaseFetcher] = []
+        # 美股实时行情缓存: {code: {"quote": obj, "ts": float}}
+        self._us_realtime_cache: Dict[str, Dict[str, Any]] = {}
+        # 美股实时行情失败冷却: {code: fail_until_ts}
+        self._us_realtime_fail_until: Dict[str, float] = {}
         
         if fetchers:
             # 按优先级排序
@@ -534,18 +538,53 @@ class DataFetcherManager:
         
         # 美股单独处理，使用 YfinanceFetcher
         if _is_us_code(stock_code):
+            symbol = stock_code.strip().upper()
+            ttl = int(getattr(config, 'realtime_cache_ttl', 600) or 600)
+            now_ts = time.time()
+
+            # 1) 成功缓存命中
+            cached = self._us_realtime_cache.get(symbol)
+            if cached:
+                age = now_ts - cached.get("ts", 0)
+                if age <= ttl and cached.get("quote") is not None:
+                    logger.debug(f"[实时行情] 美股 {symbol} 命中缓存 (age={age:.1f}s, ttl={ttl}s)")
+                    return cached["quote"]
+                # 过期后清理
+                self._us_realtime_cache.pop(symbol, None)
+
+            # 2) 失败冷却保护（避免持续打 Yahoo）
+            fail_until = self._us_realtime_fail_until.get(symbol, 0.0)
+            if fail_until > now_ts:
+                remain = int(fail_until - now_ts)
+                logger.info(f"[实时行情] 美股 {symbol} 处于失败冷却期，{remain}s 后重试，当前降级返回 None")
+                return None
+
             for fetcher in self._fetchers:
                 if fetcher.name == "YfinanceFetcher":
                     if hasattr(fetcher, 'get_realtime_quote'):
                         try:
-                            quote = fetcher.get_realtime_quote(stock_code)
+                            quote = fetcher.get_realtime_quote(symbol)
                             if quote is not None:
-                                logger.info(f"[实时行情] 美股 {stock_code} 成功获取 (来源: yfinance)")
+                                self._us_realtime_cache[symbol] = {"quote": quote, "ts": now_ts}
+                                self._us_realtime_fail_until.pop(symbol, None)
+                                logger.info(
+                                    f"[实时行情] 美股 {symbol} 成功获取 (来源: yfinance, 已缓存 ttl={ttl}s)"
+                                )
                                 return quote
+                            # 返回 None 说明可能触发限流或数据缺失，进入短冷却
+                            fail_cooldown = min(120, max(30, ttl // 5))
+                            self._us_realtime_fail_until[symbol] = time.time() + fail_cooldown
+                            logger.warning(
+                                f"[实时行情] 美股 {symbol} 获取失败(返回空)，进入失败冷却 {fail_cooldown}s 后再尝试"
+                            )
                         except Exception as e:
-                            logger.warning(f"[实时行情] 美股 {stock_code} 获取失败: {e}")
+                            fail_cooldown = min(120, max(30, ttl // 5))
+                            self._us_realtime_fail_until[symbol] = time.time() + fail_cooldown
+                            logger.warning(
+                                f"[实时行情] 美股 {symbol} 获取异常: {e}，进入失败冷却 {fail_cooldown}s"
+                            )
                     break
-            logger.warning(f"[实时行情] 美股 {stock_code} 无可用数据源")
+            logger.warning(f"[实时行情] 美股 {symbol} 无可用数据源或暂不可用，降级返回 None")
             return None
         
         # 获取配置的数据源优先级
