@@ -175,6 +175,12 @@ class EfinanceFetcher(BaseFetcher):
         self.sleep_min = sleep_min
         self.sleep_max = sleep_max
         self._last_request_time: Optional[float] = None
+
+    def is_support(self, stock_code: str) -> bool:
+        """
+        Efinance 日线不支持美股代码。
+        """
+        return not _is_us_code(stock_code)
     
     def _set_random_user_agent(self) -> None:
         """

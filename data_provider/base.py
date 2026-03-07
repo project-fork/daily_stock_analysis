@@ -138,6 +138,14 @@ class BaseFetcher(ABC):
         """
         return None
 
+    def is_support(self, stock_code: str) -> bool:
+        """
+        判断当前数据源是否支持该股票代码的日线获取。
+
+        默认返回 True，子类可按市场/代码规则覆盖。
+        """
+        return True
+
     def get_daily_data(
         self,
         stock_code: str, 
@@ -384,6 +392,14 @@ class DataFetcherManager:
         errors = []
         
         for fetcher in self._fetchers:
+            try:
+                if not fetcher.is_support(stock_code):
+                    logger.info(f"[{fetcher.name}] 不支持 {stock_code}，跳过")
+                    continue
+            except Exception as e:
+                logger.warning(f"[{fetcher.name}] 支持性检查失败: {e}，跳过该数据源")
+                continue
+
             try:
                 logger.info(f"尝试使用 [{fetcher.name}] 获取 {stock_code}...")
                 df = fetcher.get_daily_data(

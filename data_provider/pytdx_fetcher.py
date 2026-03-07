@@ -47,6 +47,15 @@ def _is_us_code(stock_code: str) -> bool:
     return bool(re.match(r'^[A-Z]{1,5}(\.[A-Z])?$', code))
 
 
+def _is_a_share_code(stock_code: str) -> bool:
+    """
+    判断是否为 A 股 6 位数字代码（支持常见前后缀）。
+    """
+    code = stock_code.strip().upper()
+    code = code.replace('SH.', '').replace('SZ.', '').replace('.SH', '').replace('.SZ', '')
+    return code.isdigit() and len(code) == 6
+
+
 class PytdxFetcher(BaseFetcher):
     """
     通达信数据源实现
@@ -94,6 +103,12 @@ class PytdxFetcher(BaseFetcher):
         self._current_host_idx = 0
         self._stock_list_cache = None  # 股票列表缓存
         self._stock_name_cache = {}    # 股票名称缓存 {code: name}
+
+    def is_support(self, stock_code: str) -> bool:
+        """
+        Pytdx 日线仅支持 A 股代码。
+        """
+        return _is_a_share_code(stock_code) and not _is_us_code(stock_code)
     
     def _get_pytdx(self):
         """

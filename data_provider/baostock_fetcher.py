@@ -47,6 +47,15 @@ def _is_us_code(stock_code: str) -> bool:
     return bool(re.match(r'^[A-Z]{1,5}(\.[A-Z])?$', code))
 
 
+def _is_a_share_code(stock_code: str) -> bool:
+    """
+    判断是否为 A 股 6 位数字代码（支持常见前后缀）。
+    """
+    code = stock_code.strip().upper()
+    code = code.replace('SH.', '').replace('SZ.', '').replace('.SH', '').replace('.SZ', '')
+    return code.isdigit() and len(code) == 6
+
+
 class BaostockFetcher(BaseFetcher):
     """
     Baostock 数据源实现
@@ -71,6 +80,12 @@ class BaostockFetcher(BaseFetcher):
     def __init__(self):
         """初始化 BaostockFetcher"""
         self._bs_module = None
+
+    def is_support(self, stock_code: str) -> bool:
+        """
+        Baostock 日线仅支持 A 股代码。
+        """
+        return _is_a_share_code(stock_code) and not _is_us_code(stock_code)
     
     def _get_baostock(self):
         """

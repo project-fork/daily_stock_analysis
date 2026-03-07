@@ -48,6 +48,15 @@ def _is_us_code(stock_code: str) -> bool:
     return bool(re.match(r'^[A-Z]{1,5}(\.[A-Z])?$', code))
 
 
+def _is_a_share_code(stock_code: str) -> bool:
+    """
+    判断是否为 A 股 6 位数字代码（支持常见前后缀）。
+    """
+    code = stock_code.strip().upper()
+    code = code.replace('SH.', '').replace('SZ.', '').replace('.SH', '').replace('.SZ', '')
+    return code.isdigit() and len(code) == 6
+
+
 class TushareFetcher(BaseFetcher):
     """
     Tushare Pro 数据源实现
@@ -142,6 +151,12 @@ class TushareFetcher(BaseFetcher):
             True 表示可用，False 表示不可用
         """
         return self._api is not None
+
+    def is_support(self, stock_code: str) -> bool:
+        """
+        Tushare 日线仅支持 A 股代码。
+        """
+        return _is_a_share_code(stock_code) and not _is_us_code(stock_code)
 
     def _check_rate_limit(self) -> None:
         """
